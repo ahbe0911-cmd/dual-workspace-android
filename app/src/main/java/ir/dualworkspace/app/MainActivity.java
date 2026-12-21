@@ -379,6 +379,7 @@ public class MainActivity extends Activity {
             full(body,button("انتخاب عکس یا فیلم برای ارسال",accent(),tint(space),()->chooseMediaToShare()));
             gap(body,10);
         }
+        if(media){showMediaGrid(body,entries);return;}
         boolean found=false;int shown=0,total=0;
         for(VaultStore.Entry entry:entries) {
             if(entry.isMedia()!=media)continue;found=true;total++;
@@ -421,6 +422,47 @@ public class MainActivity extends Activity {
                 .setItems(names,(d,w)->share(media.get(w)))
                 .setNegativeButton("انصراف",null).show();
     }
+
+    private void showMediaGrid(LinearLayout body,List<VaultStore.Entry> entries) {
+        List<VaultStore.Entry> items=new ArrayList<>();
+        for(VaultStore.Entry e:entries)if(e.isMedia())items.add(e);
+        LinearLayout filters=row();
+        for(String f:new String[]{"همه","عکس‌ها","ویدیوها"}){
+            weighted(filters,button(f,accent(),tint(space),()->{mediaFilter=f;vaultLimit=30;render();}));
+        }
+        full(body,filters);gap(body,8);
+        if("عکس‌ها".equals(mediaFilter))items.removeIf(e->!e.isImage());
+        if("ویدیوها".equals(mediaFilter))items.removeIf(e->!e.mime.startsWith("video/"));
+        full(body,text(items.size()+" مورد • "+mediaFilter,13,MUTED,false));gap(body,8);
+        int columns=getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE?5:3;
+        int count=Math.min(items.size(),vaultLimit);
+        for(int i=0;i<count;i+=columns){
+            LinearLayout line=row();
+            for(int j=0;j<columns;j++){
+                if(i+j>=count){emptyGridCell(line);continue;}
+                VaultStore.Entry e=items.get(i+j);
+                LinearLayout tile=col();tile.setBackground(rounded(WHITE,12));tile.setClipToOutline(true);
+                ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                image.setBackgroundColor(tint(space));image.setImageResource(android.R.drawable.ic_menu_gallery);
+                tile.addView(image,new LinearLayout.LayoutParams(-1,dp(110)));
+                if(e.isImage())thumbnail(e,image);
+                else requestBitmap("video/"+e.space+"/"+e.id,image,cache,thumbnails,()->{
+                    android.media.MediaMetadataRetriever retriever=new android.media.MediaMetadataRetriever();
+                    try{retriever.setDataSource(e.file.getAbsolutePath());return retriever.getFrameAtTime();}
+                    finally{retriever.release();}
+                });
+                TextView title=text((e.isImage()?"":"▶ ")+e.name,11,INK,false);
+                title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);title.setPadding(dp(5),dp(5),dp(5),dp(5));full(tile,title);
+                tile.setContentDescription(e.name);tile.setOnClickListener(v->open(e));tile.setOnLongClickListener(v->{fileMenu(e);return true;});
+                weighted(line,tile);
+            }
+            full(body,line);gap(body,7);
+        }
+        if(count==0)full(body,text("رسانه‌ای در این بخش نیست.",14,MUTED,false));
+        if(items.size()>count)full(body,button("نمایش موارد بیشتر",accent(),tint(space),()->{vaultLimit+=30;renderKeepScroll();}));
+    }
+
+    private String mediaFilter="همه";
 
     private void thumbnail(VaultStore.Entry entry,ImageView image) {
         requestBitmap("media/"+entry.space+"/"+entry.id,image,cache,thumbnails,()->decode(entry.file,180));
