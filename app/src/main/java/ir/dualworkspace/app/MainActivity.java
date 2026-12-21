@@ -161,7 +161,14 @@ public class MainActivity extends Activity {
         full(brand,text("کافی‌نت و کتابخانه",12,MUTED,false));
         top.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
         top.addView(button("خانه گوشی",INK,WHITE,this::phoneHome));
-        full(root,top);gap(root,15);
+        full(root,top);gap(root,8);
+        android.os.UserManager users=getSystemService(android.os.UserManager.class);
+        if(users!=null&&users.isManagedProfile()){
+            full(root,text("پروفایل کاری اندروید",13,accent(),true));
+        }else{
+            full(root,button("راه‌اندازی پروفایل کاری آزمایشی",accent(),WHITE,this::setupWorkProfile));
+        }
+        gap(root,7);
         LinearLayout spaces=row();
         for(String id:new String[]{"cafe","library"}) {
             boolean active=space.equals(id);
@@ -201,6 +208,21 @@ public class MainActivity extends Activity {
         render();
         ScrollView updated=currentScroll;
         if(updated!=null)updated.post(()->updated.scrollTo(0,y));
+    }
+
+    private void setupWorkProfile(){
+        android.app.admin.DevicePolicyManager manager=getSystemService(android.app.admin.DevicePolicyManager.class);
+        String action=android.app.admin.DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE;
+        if(manager==null||!manager.isProvisioningAllowed(action)){
+            toast("ایجاد پروفایل کاری در این دستگاه یا وضعیت فعلی مجاز نیست.");return;
+        }
+        new AlertDialog.Builder(this).setTitle("ایجاد پروفایل کاری")
+            .setMessage("اندروید یک محیط کاری مستقل ایجاد می‌کند. فایل‌های فعلی خودکار منتقل نمی‌شوند.")
+            .setNegativeButton("انصراف",null).setPositiveButton("ادامه",(d,w)->{
+                Intent intent=new Intent(action);
+                intent.putExtra(android.app.admin.DevicePolicyManager.EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME,new ComponentName(this,WorkspaceAdmin.class));
+                try{startActivityForResult(intent,30);}catch(Exception ex){toast("راه‌اندازی پروفایل کاری ممکن نبود.");}
+            }).show();
     }
 
     private void phoneHome() {
