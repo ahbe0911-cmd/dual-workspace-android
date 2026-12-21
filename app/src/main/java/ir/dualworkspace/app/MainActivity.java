@@ -112,7 +112,7 @@ public class MainActivity extends Activity {
     private void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_LONG).show(); }
     private void activate(String id) {
         if(space.equals(id))return;
-        clearSelection(); space=id; appLimit=30; vaultLimit=30; prefs.edit().putString("active",id).apply(); render();
+        clearSelection(); folderFilter=""; space=id; appLimit=30; vaultLimit=30; prefs.edit().putString("active",id).apply(); render();
     }
 
     private GradientDrawable rounded(int color,int radius) {
@@ -193,7 +193,7 @@ public class MainActivity extends Activity {
         String[] titles={"برنامه‌ها","گالری","فایل‌ها"};
         for(int i=0;i<3;i++) {
             final int which=i;
-            TextView tab=button(titles[i],page==i?accent():MUTED,page==i?tint(space):WHITE,()->{if(page!=which){clearSelection();page=which;appLimit=30;vaultLimit=30;render();}});
+            TextView tab=button(titles[i],page==i?accent():MUTED,page==i?tint(space):WHITE,()->{if(page!=which){clearSelection();folderFilter="";page=which;appLimit=30;vaultLimit=30;render();}});
             tab.setContentDescription(titles[i]+(page==i?"، انتخاب شده":""));
             weighted(tabs,tab);
         }
@@ -426,6 +426,68 @@ public class MainActivity extends Activity {
                 .setNegativeButton("انصراف",null).show();
     }
 
+    private String folderFilter="";
+    private String folderPrefix(){return "folders_"+space+"_"+page;}
+    private Set<String> folders(){return new TreeSet<>(prefs.getStringSet(folderPrefix(),Collections.emptySet()));}
+    private String folderOf(VaultStore.Entry e){return prefs.getString("folder_"+e.space+"_"+e.id,"");}
+    private void folderControls(LinearLayout body){
+        LinearLayout line=row();
+        weighted(line,button(folderFilter.isEmpty()?"همه پوشه‌ها":folderFilter,accent(),tint(space),()->{
+            List<String> names=new ArrayList<>();names.add("همه پوشه‌ها");names.addAll(folders());
+            new AlertDialog.Builder(this).setTitle("انتخاب پوشه").setItems(names.toArray(new String[0]),(d,w)->{
+                clearSelection();folderFilter=w==0?"":names.get(w);vaultLimit=30;render();
+            }).show();
+        }));
+        weighted(line,button("+ پوشه",accent(),WHITE,()->editFolder(null)));
+        if(!folderFilter.isEmpty())weighted(line,button("⋮",accent(),WHITE,()->folderMenu()));
+        full(body,line);gap(body,8);
+    }
+    private void editFolder(String old){
+        String prefix=folderPrefix(),source=space;
+        EditText field=new EditText(this);field.setTypeface(regularFont);field.setSingleLine(true);
+        field.setHint("نام پوشه");if(old!=null)field.setText(old);
+        new AlertDialog.Builder(this).setTitle(old==null?"پوشه جدید":"تغییر نام پوشه").setView(field)
+            .setNegativeButton("انصراف",null).setPositiveButton("ذخیره",(d,w)->{
+                String name=field.getText().toString().trim();
+                if(name.isEmpty()||name.length()>80||name.equals("همه پوشه‌ها")){toast("نام پوشه معتبر نیست.");return;}
+                if(!prefix.equals(folderPrefix()))return;
+                Set<String> names=folders();
+                if(names.contains(name)&&!name.equals(old)){toast("این نام وجود دارد.");return;}
+                SharedPreferences.Editor edit=prefs.edit();
+                if(old!=null){names.remove(old);for(VaultStore.Entry e:vaultEntries(source))
+                    if(e.isMedia()==(page==GALLERY)&&old.equals(folderOf(e)))edit.putString("folder_"+e.space+"_"+e.id,name);}
+                names.add(name);edit.putStringSet(prefix,names).apply();
+                clearSelection();folderFilter=name;vaultLimit=30;render();
+            }).show();
+    }
+    private void folderMenu(){
+        String old=folderFilter,prefix=folderPrefix();
+        new AlertDialog.Builder(this).setTitle(old).setItems(new String[]{"تغییر نام","حذف پوشه (حفظ فایل‌ها)"},(d,w)->{
+            if(w==0){editFolder(old);return;}
+            new AlertDialog.Builder(this).setTitle("حذف پوشه؟").setMessage("فایل‌ها حذف نمی‌شوند و در همه پوشه‌ها باقی می‌مانند.")
+                .setNegativeButton("انصراف",null).setPositiveButton("حذف",(dd,ww)->{
+                    if(!prefix.equals(folderPrefix()))return;
+                    Set<String> names=folders();names.remove(old);
+                    SharedPreferences.Editor edit=prefs.edit().putStringSet(prefix,names);
+                    for(VaultStore.Entry e:vaultEntries(space))if(e.isMedia()==(page==GALLERY)&&old.equals(folderOf(e)))edit.remove("folder_"+e.space+"_"+e.id);
+                    edit.apply();clearSelection();folderFilter="";render();
+                }).show();
+        }).show();
+    }
+    private void assignFolder(List<VaultStore.Entry> entries){
+        if(entries.isEmpty()){toast("ابتدا فایل انتخاب کنید.");return;}
+        String prefix=folderPrefix();
+        List<String> names=new ArrayList<>();names.add("بدون پوشه");names.addAll(folders());
+        new AlertDialog.Builder(this).setTitle("انتقال به پوشه").setItems(names.toArray(new String[0]),(d,w)->{
+            if(!prefix.equals(folderPrefix()))return;
+            SharedPreferences.Editor edit=prefs.edit();
+            for(VaultStore.Entry e:entries)if(space.equals(e.space)&&e.isMedia()==(page==GALLERY)){
+                String key="folder_"+e.space+"_"+e.id;
+                if(w==0)edit.remove(key);else edit.putString(key,names.get(w));
+            }
+            edit.apply();clearSelection();renderKeepScroll();
+        }).show();
+    }
     private void showVault(LinearLayout body,List<VaultStore.Entry> entries,boolean media) {
         LinearLayout header=row();
         header.addView(text(media?"گالری اختصاصی":"فایل‌های اختصاصی",17,INK,true),new LinearLayout.LayoutParams(0,-2,1));
@@ -434,6 +496,8 @@ public class MainActivity extends Activity {
         if(!vaultCache.containsKey(space)){
             full(body,text("در حال آماده‌سازی فایل‌ها…",14,MUTED,false));return;
         }
+        folderControls(body);
+        if(!folderFilter.isEmpty()){List<VaultStore.Entry> filtered=new ArrayList<>();for(VaultStore.Entry e:entries)if(folderFilter.equals(folderOf(e)))filtered.add(e);entries=filtered;}
         full(body,button("انتخاب چندتایی",accent(),tint(space),()->{selecting=true;renderKeepScroll();}));gap(body,10);
         if(media){showMediaGrid(body,entries);return;}
         boolean found=false;int shown=0,total=0;
@@ -490,7 +554,7 @@ public class MainActivity extends Activity {
         weighted(a,button("کپی",accent(),WHITE,()->batch(selection(),0)));
         weighted(b,button("حذف",accent(),WHITE,()->confirmDelete(selection())));
         weighted(b,button("لغو",accent(),WHITE,()->{clearSelection();renderKeepScroll();}));
-        full(panel,a);full(panel,b);if(page==GALLERY)full(panel,button("انتشار در گالری پروفایل",accent(),WHITE,()->publishMedia(selection())));full(root,panel);
+        full(panel,a);full(panel,b);full(panel,button("انتقال به پوشه",accent(),WHITE,()->assignFolder(selection())));if(page==GALLERY)full(panel,button("انتشار در گالری پروفایل",accent(),WHITE,()->publishMedia(selection())));full(root,panel);
     }
     private final Set<String> invalidKeys=Collections.synchronizedSet(new HashSet<>());
     private void evict(VaultStore.Entry e){
@@ -509,8 +573,8 @@ public class MainActivity extends Activity {
                 if(!source.equals(e.space))continue;
                 try{
                     if(op==0)vault.copyTo(e,target);
-                    else if(op==1){vault.moveTo(e,target);evict(e);}
-                    else{if(!vault.delete(e))throw new IOException("Delete failed");evict(e);}
+                    else if(op==1){vault.moveTo(e,target);evict(e);prefs.edit().remove("folder_"+e.space+"_"+e.id).apply();}
+                    else{if(!vault.delete(e))throw new IOException("Delete failed");evict(e);prefs.edit().remove("folder_"+e.space+"_"+e.id).apply();}
                     good++;
                 }catch(Exception ignored){}
             }
@@ -765,7 +829,7 @@ public class MainActivity extends Activity {
         String target=other(e.space);
         List<VaultStore.Entry> one=Collections.singletonList(e);
         new AlertDialog.Builder(this).setTitle(e.name).setItems(new String[]{
-            "باز کردن","اشتراک‌گذاری","کپی به "+label(target),"انتقال به "+label(target),"خروجی گرفتن","حذف از این محیط"
+            "باز کردن","اشتراک‌گذاری","کپی به "+label(target),"انتقال به "+label(target),"خروجی گرفتن","حذف از این محیط","انتقال به پوشه"
         },(d,w)->{
             if(w==0)open(e);
             if(w==1)share(e);
@@ -773,6 +837,7 @@ public class MainActivity extends Activity {
             if(w==3)batch(one,1);
             if(w==4)beginExport(e);
             if(w==5)confirmDelete(one);
+            if(w==6)assignFolder(one);
         }).show();
     }
 
