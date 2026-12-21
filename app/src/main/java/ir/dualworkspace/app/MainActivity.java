@@ -454,7 +454,7 @@ public class MainActivity extends Activity {
         weighted(a,button("کپی",accent(),WHITE,()->batch(selection(),0)));
         weighted(b,button("حذف",accent(),WHITE,()->confirmDelete(selection())));
         weighted(b,button("لغو",accent(),WHITE,()->{clearSelection();renderKeepScroll();}));
-        full(panel,a);full(panel,b);full(root,panel);
+        full(panel,a);full(panel,b);if(page==GALLERY)full(panel,button("انتشار در گالری پروفایل",accent(),WHITE,()->publishMedia(selection())));full(root,panel);
     }
     private final Set<String> invalidKeys=Collections.synchronizedSet(new HashSet<>());
     private void evict(VaultStore.Entry e){
@@ -527,7 +527,7 @@ public class MainActivity extends Activity {
                 });
                 TextView title=text((picked.contains(e.id)?"✓ ":"")+(e.isImage()?"":"▶ ")+e.name,11,INK,false);
                 title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);title.setPadding(dp(5),dp(5),dp(5),dp(5));full(tile,title);
-                tile.setContentDescription(e.name);tile.setOnClickListener(v->{if(selecting)toggle(e);else open(e);});tile.setOnLongClickListener(v->{toggle(e);return true;});if(!selecting)full(tile,button("⋮",accent(),WHITE,()->fileMenu(e)));
+                tile.setContentDescription(e.name);tile.setOnClickListener(v->{if(selecting)toggle(e);else open(e);});tile.setOnLongClickListener(v->{toggle(e);return true;});if(!selecting){full(tile,button("⋮",accent(),WHITE,()->fileMenu(e)));full(tile,button("انتشار",accent(),WHITE,()->publishMedia(Collections.singletonList(e))));}
                 weighted(line,tile);
             }
             full(body,line);gap(body,7);
@@ -737,6 +737,42 @@ public class MainActivity extends Activity {
             if(w==4)beginExport(e);
             if(w==5)confirmDelete(one);
         }).show();
+    }
+
+    private void publishMedia(List<VaultStore.Entry> entries){
+        if(Build.VERSION.SDK_INT<29){toast("در این نسخه اندروید از گزینه خروجی استفاده کنید.");return;}
+        if(entries.isEmpty()){toast("ابتدا رسانه انتخاب کنید.");return;}
+        String source=space;
+        for(VaultStore.Entry e:entries)if(!source.equals(e.space)||!e.isMedia()){
+            toast("فقط عکس و ویدیو قابل انتشار در گالری است.");return;
+        }
+        new AlertDialog.Builder(this).setTitle("انتشار در گالری پروفایل جاری")
+            .setMessage("یک نسخه از رسانه در گالری اندروید همین پروفایل ایجاد می‌شود و برای برنامه‌های دارای دسترسی رسانه قابل مشاهده است. نسخه خصوصی باقی می‌ماند.")
+            .setNegativeButton("انصراف",null).setPositiveButton("انتشار",(d,w)->task("در حال انتشار…",()->{
+                int good=0;
+                for(VaultStore.Entry e:entries){
+                    Uri uri=null;
+                    try{
+                        ContentValues values=new ContentValues();
+                        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,vault.safeName(e.name));
+                        values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,e.mime);
+                        values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,(e.isImage()?"Pictures/":"Movies/")+"DualWorkspace/"+e.space);
+                        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,1);
+                        Uri collection=e.isImage()?android.provider.MediaStore.Images.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY):android.provider.MediaStore.Video.Media.getContentUri(android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                        uri=getContentResolver().insert(collection,values);
+                        if(uri==null)throw new IOException("No media URI");
+                        try(InputStream in=new FileInputStream(e.file);OutputStream out=getContentResolver().openOutputStream(uri,"w")){
+                            if(out==null)throw new IOException("No output");VaultStore.copy(in,out);
+                        }
+                        ContentValues ready=new ContentValues();ready.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);
+                        if(getContentResolver().update(uri,ready,null,null)!=1)throw new IOException("Publish failed");
+                        good++;
+                    }catch(Exception ex){
+                        if(uri!=null)try{getContentResolver().delete(uri,null,null);}catch(Exception ignored){}
+                    }
+                }
+                return good+" رسانه منتشر شد؛ "+(entries.size()-good)+" ناموفق";
+            },this::clearSelection)).show();
     }
 
     private void beginExport(VaultStore.Entry e) {
