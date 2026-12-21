@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
         space=prefs.getString("active","cafe");
         if (!"library".equals(space)) space="cafe";
         if (state!=null) {
-            page=state.getInt("page",APPS);
+            page=state.getInt("page",APPS); mediaFilter=state.getString("mediaFilter","همه");
             pickerSpace=state.getString("pickerSpace",space);
             exportSpace=state.getString("exportSpace");
             exportId=state.getString("exportId");
@@ -88,7 +88,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putInt("page",page); state.putString("pickerSpace",pickerSpace);
+        state.putString("mediaFilter",mediaFilter); state.putInt("page",page); state.putString("pickerSpace",pickerSpace);
         state.putString("exportSpace",exportSpace); state.putString("exportId",exportId);
     }
 
@@ -111,7 +111,7 @@ public class MainActivity extends Activity {
     private void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_LONG).show(); }
     private void activate(String id) {
         if(space.equals(id))return;
-        space=id; appLimit=30; vaultLimit=30; prefs.edit().putString("active",id).apply(); render();
+        clearSelection(); space=id; appLimit=30; vaultLimit=30; prefs.edit().putString("active",id).apply(); render();
     }
 
     private GradientDrawable rounded(int color,int radius) {
@@ -182,7 +182,7 @@ public class MainActivity extends Activity {
         String[] titles={"برنامه‌ها","گالری","فایل‌ها"};
         for(int i=0;i<3;i++) {
             final int which=i;
-            TextView tab=button(titles[i],page==i?accent():MUTED,page==i?tint(space):WHITE,()->{if(page!=which){page=which;appLimit=30;vaultLimit=30;render();}});
+            TextView tab=button(titles[i],page==i?accent():MUTED,page==i?tint(space):WHITE,()->{if(page!=which){clearSelection();page=which;appLimit=30;vaultLimit=30;render();}});
             tab.setContentDescription(titles[i]+(page==i?"، انتخاب شده":""));
             weighted(tabs,tab);
         }
@@ -193,6 +193,7 @@ public class MainActivity extends Activity {
         scroll.addView(body,new ScrollView.LayoutParams(-1,-2));
         if(page==APPS) showApps(body,selected);
         else showVault(body,entries,page==GALLERY);
+        if(selecting&&page!=APPS)selectionBar();
     }
 
     private void renderKeepScroll(){
@@ -375,16 +376,13 @@ public class MainActivity extends Activity {
         if(!vaultCache.containsKey(space)){
             full(body,text("در حال آماده‌سازی فایل‌ها…",14,MUTED,false));return;
         }
-        if(media){
-            full(body,button("انتخاب عکس یا فیلم برای ارسال",accent(),tint(space),()->chooseMediaToShare()));
-            gap(body,10);
-        }
+        full(body,button("انتخاب چندتایی",accent(),tint(space),()->{selecting=true;renderKeepScroll();}));gap(body,10);
         if(media){showMediaGrid(body,entries);return;}
         boolean found=false;int shown=0,total=0;
         for(VaultStore.Entry entry:entries) {
             if(entry.isMedia()!=media)continue;found=true;total++;
             if(shown>=vaultLimit)continue;shown++;
-            LinearLayout card=row();card.setPadding(dp(10),dp(10),dp(10),dp(10));card.setBackground(bordered(WHITE,0xffe1e7ef,16));
+            LinearLayout card=row();card.setPadding(dp(10),dp(10),dp(10),dp(10));decorate(card,entry);
             ImageView image=new ImageView(this);image.setBackground(rounded(tint(space),12));image.setClipToOutline(true);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
             image.setImageResource(media?android.R.drawable.ic_menu_gallery:android.R.drawable.ic_menu_save);
@@ -392,14 +390,14 @@ public class MainActivity extends Activity {
             card.addView(image,thumbP);
             if(entry.isImage()) thumbnail(entry,image);
             LinearLayout details=col();
-            TextView name=text(entry.name,14,INK,true);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);
+            TextView name=text((picked.contains(entry.id)?"✓ ":"")+entry.name,14,INK,true);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);
             full(details,name);gap(details,3);
             String type=entry.isImage()?"عکس":entry.mime.startsWith("video/")?"ویدیو":"فایل";
             full(details,text(type+"  •  "+android.text.format.Formatter.formatFileSize(this,entry.size),12,MUTED,false));
             card.addView(details,new LinearLayout.LayoutParams(0,-2,1));
             TextView more=button("⋮",accent(),tint(space),()->fileMenu(entry));
-            more.setContentDescription("گزینه‌های "+entry.name);card.addView(more);
-            card.setClickable(true);card.setFocusable(true);card.setOnClickListener(v->open(entry));
+            more.setContentDescription("گزینه‌های "+entry.name);if(!selecting){card.addView(button("ارسال",accent(),tint(space),()->share(entry)));card.addView(more);}
+            card.setClickable(true);card.setFocusable(true);card.setOnClickListener(v->{if(selecting)toggle(entry);else open(entry);});card.setOnLongClickListener(v->{toggle(entry);return true;});
             full(body,card);gap(body,8);
         }
         if(total>shown)full(body,button("نمایش موارد بیشتر",accent(),tint(space),()->{vaultLimit+=30;renderKeepScroll();}));
@@ -412,15 +410,60 @@ public class MainActivity extends Activity {
         gap(body,8);full(body,text("پیش از حذف برنامه، فایل‌های مهم را با گزینه «خروجی» ذخیره کنید.",12,MUTED,false));
     }
 
-    private void chooseMediaToShare() {
-        List<VaultStore.Entry> media=new ArrayList<>();
-        for(VaultStore.Entry entry:vaultEntries(space))if(entry.isMedia())media.add(entry);
-        if(media.isEmpty()){toast("گالری این محیط خالی است.");return;}
-        String[] names=new String[media.size()];
-        for(int i=0;i<media.size();i++)names[i]=media.get(i).name;
-        new AlertDialog.Builder(this).setTitle("انتخاب از گالری "+label(space))
-                .setItems(names,(d,w)->share(media.get(w)))
-                .setNegativeButton("انصراف",null).show();
+    private boolean selecting;
+    private final Set<String> picked=new LinkedHashSet<>();
+    private void clearSelection(){selecting=false;picked.clear();}
+    private void toggle(VaultStore.Entry e){selecting=true;if(!picked.add(e.id))picked.remove(e.id);renderKeepScroll();}
+    private void decorate(View v,VaultStore.Entry e){
+        GradientDrawable d=bordered(WHITE,0xffe1e7ef,12);
+        if(picked.contains(e.id))d.setStroke(dp(3),accent());
+        v.setBackground(d);
+    }
+    private List<VaultStore.Entry> selection(){
+        List<VaultStore.Entry> result=new ArrayList<>();
+        for(VaultStore.Entry e:vaultEntries(space))if(picked.contains(e.id))result.add(e);
+        return result;
+    }
+    private void selectionBar(){
+        LinearLayout panel=surface(tint(space),accent()),a=row(),b=row();
+        full(panel,text(picked.size()+" مورد انتخاب شده",14,accent(),true));
+        weighted(a,button("ارسال",WHITE,accent(),()->share(selection())));
+        weighted(a,button("انتقال",accent(),WHITE,()->batch(selection(),1)));
+        weighted(a,button("کپی",accent(),WHITE,()->batch(selection(),0)));
+        weighted(b,button("حذف",accent(),WHITE,()->confirmDelete(selection())));
+        weighted(b,button("لغو",accent(),WHITE,()->{clearSelection();renderKeepScroll();}));
+        full(panel,a);full(panel,b);full(root,panel);
+    }
+    private final Set<String> invalidKeys=Collections.synchronizedSet(new HashSet<>());
+    private void evict(VaultStore.Entry e){
+        synchronized(cache){
+            for(String prefix:new String[]{"media/","video/"}){
+                String key=prefix+e.space+"/"+e.id;invalidKeys.add(key);cache.remove(key);
+            }
+        }
+    }
+    private void batch(List<VaultStore.Entry> entries,int op){
+        if(entries.isEmpty()){toast("ابتدا فایل انتخاب کنید.");return;}
+        String source=space,target=other(source);
+        task("در حال انجام عملیات…",()->{
+            int good=0;
+            for(VaultStore.Entry e:entries){
+                if(!source.equals(e.space))continue;
+                try{
+                    if(op==0)vault.copyTo(e,target);
+                    else if(op==1){vault.moveTo(e,target);evict(e);}
+                    else{if(!vault.delete(e))throw new IOException("Delete failed");evict(e);}
+                    good++;
+                }catch(Exception ignored){}
+            }
+            return good+" موفق، "+(entries.size()-good)+" ناموفق";
+        },this::clearSelection);
+    }
+    private void confirmDelete(List<VaultStore.Entry> entries){
+        if(entries.isEmpty()){toast("ابتدا فایل انتخاب کنید.");return;}
+        new AlertDialog.Builder(this).setTitle("حذف "+entries.size()+" فایل؟")
+            .setMessage("نسخه‌های داخل این محیط حذف می‌شوند.")
+            .setNegativeButton("انصراف",null).setPositiveButton("حذف",(d,w)->batch(entries,2)).show();
     }
 
     private void showMediaGrid(LinearLayout body,List<VaultStore.Entry> entries) {
@@ -441,19 +484,28 @@ public class MainActivity extends Activity {
             for(int j=0;j<columns;j++){
                 if(i+j>=count){emptyGridCell(line);continue;}
                 VaultStore.Entry e=items.get(i+j);
-                LinearLayout tile=col();tile.setBackground(rounded(WHITE,12));tile.setClipToOutline(true);
+                LinearLayout tile=col();decorate(tile,e);tile.setPadding(dp(3),dp(3),dp(3),dp(3));tile.setClipToOutline(true);
                 ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 image.setBackgroundColor(tint(space));image.setImageResource(android.R.drawable.ic_menu_gallery);
                 tile.addView(image,new LinearLayout.LayoutParams(-1,dp(110)));
                 if(e.isImage())thumbnail(e,image);
                 else requestBitmap("video/"+e.space+"/"+e.id,image,cache,thumbnails,()->{
                     android.media.MediaMetadataRetriever retriever=new android.media.MediaMetadataRetriever();
-                    try{retriever.setDataSource(e.file.getAbsolutePath());return retriever.getFrameAtTime();}
+                    try{
+                        retriever.setDataSource(e.file.getAbsolutePath());
+                        if(Build.VERSION.SDK_INT>=27)return retriever.getScaledFrameAtTime(-1,android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,240,240);
+                        Bitmap frame=retriever.getFrameAtTime();
+                        if(frame==null)return null;
+                        int max=Math.max(frame.getWidth(),frame.getHeight());
+                        if(max<=240)return frame;
+                        Bitmap scaled=Bitmap.createScaledBitmap(frame,Math.max(1,frame.getWidth()*240/max),Math.max(1,frame.getHeight()*240/max),true);
+                        if(scaled!=frame)frame.recycle();return scaled;
+                    }
                     finally{retriever.release();}
                 });
-                TextView title=text((e.isImage()?"":"▶ ")+e.name,11,INK,false);
+                TextView title=text((picked.contains(e.id)?"✓ ":"")+(e.isImage()?"":"▶ ")+e.name,11,INK,false);
                 title.setSingleLine(true);title.setEllipsize(TextUtils.TruncateAt.END);title.setPadding(dp(5),dp(5),dp(5),dp(5));full(tile,title);
-                tile.setContentDescription(e.name);tile.setOnClickListener(v->open(e));tile.setOnLongClickListener(v->{fileMenu(e);return true;});
+                tile.setContentDescription(e.name);tile.setOnClickListener(v->{if(selecting)toggle(e);else open(e);});tile.setOnLongClickListener(v->{toggle(e);return true;});if(!selecting)full(tile,button("⋮",accent(),WHITE,()->fileMenu(e)));
                 weighted(line,tile);
             }
             full(body,line);gap(body,7);
@@ -478,7 +530,7 @@ public class MainActivity extends Activity {
         pending=new ArrayList<>();pending.add(new java.lang.ref.WeakReference<>(view));pendingBitmaps.put(key,pending);
         executor.execute(()->{
             Bitmap loaded=null;try{loaded=loader.call();}catch(Exception|OutOfMemoryError ignored){}
-            if(loaded!=null)targetCache.put(key,loaded);
+            if(loaded!=null){synchronized(targetCache){if(!invalidKeys.contains(key))targetCache.put(key,loaded);}}
             final Bitmap result=loaded;
             runOnUiThread(()->{
                 List<java.lang.ref.WeakReference<ImageView>> waiting=pendingBitmaps.remove(key);
@@ -528,6 +580,9 @@ public class MainActivity extends Activity {
         if(!Intent.ACTION_SEND.equals(action)&&!Intent.ACTION_SEND_MULTIPLE.equals(action))return;
         List<Uri> list=uris(intent);
         if(list.isEmpty()){toast("فقط فایل، عکس و ویدیو قابل افزودن است.");return;}
+        String component=intent.getComponent()==null?"":intent.getComponent().getClassName();
+        if(component.endsWith(".ShareToCafeAlias")){importFiles("cafe",list);return;}
+        if(component.endsWith(".ShareToLibraryAlias")){importFiles("library",list);return;}
         new AlertDialog.Builder(this).setTitle("ذخیره در کدام محیط؟")
                 .setItems(new String[]{"کافی‌نت","کتابخانه"},(dlg,index)->importFiles(index==0?"cafe":"library",list))
                 .setNegativeButton("انصراف",null).show();
@@ -546,8 +601,13 @@ public class MainActivity extends Activity {
     private void task(String title,Work work,Runnable success) {
         if(busy||io.isShutdown()){toast("لطفاً کمی صبر کنید.");return;}
         busy=true;
-        ProgressDialog progress=new ProgressDialog(this);
-        progress.setMessage(title);progress.setCancelable(false);progress.show();
+        LinearLayout content=row();content.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        content.setPadding(dp(24),dp(20),dp(24),dp(20));
+        content.addView(new ProgressBar(this),new LinearLayout.LayoutParams(dp(40),dp(40)));
+        TextView messageView=text(title,15,INK,true);messageView.setPadding(dp(12),0,dp(12),0);
+        content.addView(messageView,new LinearLayout.LayoutParams(0,-2,1));
+        AlertDialog progress=new AlertDialog.Builder(this).setView(content).setCancelable(false).create();
+        progress.setCanceledOnTouchOutside(false);progress.show();
         io.execute(()->{
             String result;boolean ok=true;
             try{result=work.run();}catch(Exception ex){result="عملیات کامل نشد؛ مجدداً تلاش کنید.";ok=false;}
@@ -567,7 +627,7 @@ public class MainActivity extends Activity {
         task("در حال افزودن فایل‌ها…",()->{
             int good=0;for(Uri uri:values){try{vault.importUri(id,uri);good++;}catch(Exception ignored){}}
             return good+" فایل ذخیره شد"+(good<values.size()?"؛ "+(values.size()-good)+" فایل ناموفق":"");
-        },()->{space=id;prefs.edit().putString("active",id).apply();
+        },()->{clearSelection();space=id;prefs.edit().putString("active",id).apply();
             boolean anyMedia=false;for(VaultStore.Entry e:vaultEntries(id))if(e.isMedia())anyMedia=true;
             if(page==APPS)page=anyMedia?GALLERY:FILES;
         });
@@ -601,48 +661,59 @@ public class MainActivity extends Activity {
         }catch(Exception ex){toast("برنامه مناسبی برای باز کردن فایل پیدا نشد.");}
     }
 
-    private void share(VaultStore.Entry e) {
-        if(!e.space.equals(space)){toast("فایل متعلق به محیط دیگری است.");return;}
-        new AlertDialog.Builder(this).setTitle("ارسال از "+label(e.space))
-                .setItems(new String[]{"ارسال به اینستاگرام","ارسال به تلگرام","ارسال به سایر برنامه‌ها"},(d,w)->{
-                    sendFile(e,w==0?"com.instagram.android":w==1?"org.telegram.messenger":null);
-                }).setNegativeButton("انصراف",null).show();
+    private void share(VaultStore.Entry e){share(Collections.singletonList(e));}
+    private void share(List<VaultStore.Entry> entries){
+        if(entries.isEmpty()){toast("ابتدا فایل انتخاب کنید.");return;}
+        for(VaultStore.Entry e:entries)if(!space.equals(e.space)){toast("فایل متعلق به محیط دیگری است.");return;}
+        String[] packages={"ir.eitaa.messenger","ir.nasim","org.telegram.messenger","com.instagram.android"};
+        String[] names={"ایتا","بله","تلگرام","اینستاگرام"};
+        List<String> labels=new ArrayList<>(),targets=new ArrayList<>();
+        for(int i=0;i<packages.length;i++){
+            try{getPackageManager().getPackageInfo(packages[i],0);labels.add(names[i]);targets.add(packages[i]);}
+            catch(PackageManager.NameNotFoundException ignored){}
+        }
+        labels.add("سایر برنامه‌ها…");targets.add(null);
+        new AlertDialog.Builder(this).setTitle("ارسال از "+label(space))
+            .setItems(labels.toArray(new String[0]),(d,w)->sendFiles(entries,targets.get(w)))
+            .setNegativeButton("انصراف",null).show();
     }
-
-    private void sendFile(VaultStore.Entry e,String destination) {
-        if(!e.space.equals(space)){toast("فایل متعلق به محیط دیگری است.");return;}
+    private void sendFiles(List<VaultStore.Entry> entries,String destination){
         try{
-            Uri uri=contentUri(e);Intent i=new Intent(Intent.ACTION_SEND).setType(e.mime);
-            i.putExtra(Intent.EXTRA_STREAM,uri);i.setClipData(ClipData.newRawUri(e.name,uri));
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            ArrayList<Uri> uris=new ArrayList<>();
+            boolean images=true,videos=true;
+            for(VaultStore.Entry e:entries){
+                if(!space.equals(e.space)||!e.file.isFile())throw new IOException("Unavailable");
+                uris.add(contentUri(e));images&=e.isImage();videos&=e.mime.startsWith("video/");
+            }
+            boolean single=uris.size()==1;
+            Intent i=new Intent(single?Intent.ACTION_SEND:Intent.ACTION_SEND_MULTIPLE);
+            i.setType(single?entries.get(0).mime:images?"image/*":videos?"video/*":"*/*");
+            if(single)i.putExtra(Intent.EXTRA_STREAM,uris.get(0));else i.putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris);
+            ClipData clips=ClipData.newRawUri(entries.get(0).name,uris.get(0));
+            for(int n=1;n<uris.size();n++)clips.addItem(new ClipData.Item(uris.get(n)));
+            i.setClipData(clips);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             if(destination==null)startActivity(Intent.createChooser(i,"اشتراک‌گذاری"));
-            else {
+            else{
                 i.setPackage(destination);
-                try{startActivity(i);}
-                catch(android.content.ActivityNotFoundException ex){
-                    toast("برنامه مقصد در دسترس نیست؛ برنامه دیگری انتخاب کنید.");
-                    i.setPackage(null);
-                    startActivity(Intent.createChooser(i,"اشتراک‌گذاری"));
+                try{startActivity(i);}catch(ActivityNotFoundException ex){
+                    toast("برنامه مقصد این نوع ارسال را پشتیبانی نمی‌کند.");
+                    i.setPackage(null);startActivity(Intent.createChooser(i,"اشتراک‌گذاری"));
                 }
             }
         }catch(Exception ex){toast("اشتراک‌گذاری فایل ممکن نبود.");}
     }
-
-    private void fileMenu(VaultStore.Entry e) {
+    private void fileMenu(VaultStore.Entry e){
         String target=other(e.space);
+        List<VaultStore.Entry> one=Collections.singletonList(e);
         new AlertDialog.Builder(this).setTitle(e.name).setItems(new String[]{
-                "باز کردن","اشتراک‌گذاری با برنامه‌های گوشی","کپی به "+label(target),"خروجی گرفتن","حذف از این محیط"
-        },(d,which)->{
-            if(which==0)open(e);
-            if(which==1)share(e);
-            if(which==2)task("در حال کپی…",()->{vault.copyTo(e,target);return "نسخه‌ای در "+label(target)+" ذخیره شد." ;},null);
-            if(which==3)beginExport(e);
-            if(which==4)new AlertDialog.Builder(this).setTitle("حذف فایل؟")
-                    .setMessage("نسخه داخل این محیط حذف می‌شود. فایل اصلی گوشی دست‌نخورده می‌ماند.")
-                    .setNegativeButton("انصراف",null).setPositiveButton("حذف",(dialog,w)->task("در حال حذف…",()->{
-                        if(!vault.delete(e))throw new IOException("Delete failed");
-                        cache.remove("media/"+e.space+"/"+e.id);return "فایل حذف شد.";
-                    },null)).show();
+            "باز کردن","اشتراک‌گذاری","کپی به "+label(target),"انتقال به "+label(target),"خروجی گرفتن","حذف از این محیط"
+        },(d,w)->{
+            if(w==0)open(e);
+            if(w==1)share(e);
+            if(w==2)batch(one,0);
+            if(w==3)batch(one,1);
+            if(w==4)beginExport(e);
+            if(w==5)confirmDelete(one);
         }).show();
     }
 
