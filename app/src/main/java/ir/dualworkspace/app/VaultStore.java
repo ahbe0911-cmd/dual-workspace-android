@@ -132,6 +132,13 @@ final class VaultStore {
         }
     }
 
+    Entry moveTo(Entry entry,String target) throws Exception {
+        if(entry.space.equals(target))throw new IllegalArgumentException("Same workspace");
+        Entry copied=copyTo(entry,target);
+        if(!delete(entry))throw new IOException("Copy saved; source deletion incomplete");
+        return copied;
+    }
+
     static void copy(InputStream in, OutputStream out) throws IOException {
         byte[] buf = new byte[64*1024];
         int n;
