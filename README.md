@@ -53,3 +53,6 @@ gradle :app:assembleDebug
 
 ## 0.5-alpha1
 Experimental Android managed-profile provisioning with explicit user consent. Existing vaults remain unchanged. Profile setup and media isolation require device testing; no automatic migration or cross-profile access is implemented.
+
+## 0.5-alpha2
+Explicit publication of selected private images/videos to current-profile MediaStore on API 29+. Private originals are retained. Published copies are visible to authorized apps in that profile and are not automatically removed with vault entries. API 26–28 use SAF export. No new storage permissions.
