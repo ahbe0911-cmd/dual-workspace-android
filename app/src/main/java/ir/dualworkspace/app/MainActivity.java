@@ -26,9 +26,26 @@ public class MainActivity extends Activity {
     private String space="cafe", pickerSpace="cafe", exportSpace, exportId;
     private int page=APPS;
     private LinearLayout root;
+    private ScrollView currentScroll;
     private final ExecutorService thumbnails=Executors.newFixedThreadPool(2);
+    private final ExecutorService iconExecutor=Executors.newFixedThreadPool(2);
+    private final ExecutorService catalogExecutor=Executors.newSingleThreadExecutor();
     private final ExecutorService io=Executors.newSingleThreadExecutor();
-    private boolean busy=false;
+    private final Map<String,List<java.lang.ref.WeakReference<ImageView>>> pendingBitmaps=new HashMap<>();
+    private final Map<String,List<VaultStore.Entry>> vaultCache=new HashMap<>();
+    private List<Installed> appCatalog;
+    private boolean catalogLoading=false, catalogDirty=false, registered=false, busy=false;
+    private Typeface regularFont, boldFont;
+    private int appLimit=30, vaultLimit=30;
+    private final android.util.LruCache<String,Bitmap> appIcons=new android.util.LruCache<String,Bitmap>(6*1024*1024){
+        @Override protected int sizeOf(String key,Bitmap bitmap){return bitmap.getByteCount();}
+    };
+    private final BroadcastReceiver appsChanged=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){
+            if(intent.getData()!=null)appIcons.remove("app/"+intent.getData().getSchemeSpecificPart());
+            reloadApps();
+        }
+    };
     private final android.util.LruCache<String, Bitmap> cache=new android.util.LruCache<String, Bitmap>(12*1024*1024) {
         @Override protected int sizeOf(String k,Bitmap v) { return v.getByteCount(); }
     };
@@ -37,6 +54,8 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         prefs=getSharedPreferences("workspaces",MODE_PRIVATE);
         vault=new VaultStore(this);
+        regularFont=getResources().getFont(R.font.vazirmatn_regular);
+        boldFont=getResources().getFont(R.font.vazirmatn_bold);
         space=prefs.getString("active","cafe");
         if (!"library".equals(space)) space="cafe";
         if (state!=null) {
@@ -49,15 +68,22 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(BG);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         render();
+        reloadApps();
+        refreshVaults();
+        IntentFilter changes=new IntentFilter();
+        changes.addAction(Intent.ACTION_PACKAGE_ADDED);
+        changes.addAction(Intent.ACTION_PACKAGE_REMOVED);
+        changes.addAction(Intent.ACTION_PACKAGE_REPLACED);
+        changes.addAction(Intent.ACTION_PACKAGE_CHANGED);
+        changes.addDataScheme("package");
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(appsChanged,changes,Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(appsChanged,changes);
+        registered=true;
         if (state==null) handleShared(getIntent());
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent); setIntent(intent); handleShared(intent);
-    }
-
-    @Override protected void onResume() {
-        super.onResume(); if (prefs!=null && !busy) render();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -71,6 +97,8 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if(registered)unregisterReceiver(appsChanged);
+        catalogExecutor.shutdownNow(); iconExecutor.shutdownNow();
         thumbnails.shutdownNow(); io.shutdown(); super.onDestroy();
     }
 
@@ -81,7 +109,10 @@ public class MainActivity extends Activity {
     private int tint(String id) { return "library".equals(id) ? 0xffe5f4eb : 0xffe5effa; }
     private int accent() { return accent(space); }
     private void toast(String text) { Toast.makeText(this,text,Toast.LENGTH_LONG).show(); }
-    private void activate(String id) { space=id; prefs.edit().putString("active",id).apply(); render(); }
+    private void activate(String id) {
+        if(space.equals(id))return;
+        space=id; appLimit=30; vaultLimit=30; prefs.edit().putString("active",id).apply(); render();
+    }
 
     private GradientDrawable rounded(int color,int radius) {
         GradientDrawable d=new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d;
@@ -96,7 +127,7 @@ public class MainActivity extends Activity {
         TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);
         t.setGravity(Gravity.RIGHT|Gravity.CENTER_VERTICAL);
         t.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG);
-        if(bold)t.setTypeface(null,Typeface.BOLD);
+        t.setTypeface(bold?boldFont:regularFont);
         return t;
     }
     private TextView button(String s,int fg,int bg,Runnable run) {
@@ -110,6 +141,10 @@ public class MainActivity extends Activity {
     private void weighted(LinearLayout parent,View child) {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);
         p.setMargins(dp(3),0,dp(3),0);parent.addView(child,p);
+    }
+    private void emptyGridCell(LinearLayout parent) {
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,0,1);
+        p.setMargins(dp(3),0,dp(3),0);parent.addView(new View(this),p);
     }
     private LinearLayout surface(int color,int border) {
         LinearLayout v=col();v.setPadding(dp(15),dp(15),dp(15),dp(15));v.setBackground(bordered(color,border,18));return v;
@@ -135,28 +170,36 @@ public class MainActivity extends Activity {
             weighted(spaces,pill);
         }
         full(root,spaces);gap(root,12);
-        List<VaultStore.Entry> entries=vault.list(space);
+        List<VaultStore.Entry> entries=vaultEntries(space);
         Set<String> selected=selected(space);
         LinearLayout hero=surface(tint(space),tint(space));
         full(hero,text(label(space),22,accent(),true));gap(hero,4);
         long media=0;for(VaultStore.Entry e:entries) if(e.isMedia()) media++;
-        full(hero,text(selected.size()+" برنامه   •   "+media+" عکس و ویدیو   •   "+(entries.size()-media)+" فایل",13,INK,false));
+        String mediaSummary=vaultCache.containsKey(space)?media+" عکس و ویدیو   •   "+(entries.size()-media)+" فایل":"در حال خواندن فایل‌ها…";
+        full(hero,text(selected.size()+" برنامه   •   "+mediaSummary,13,INK,false));
         full(root,hero);gap(root,14);
         LinearLayout tabs=row();
         String[] titles={"برنامه‌ها","گالری","فایل‌ها"};
         for(int i=0;i<3;i++) {
             final int which=i;
-            TextView tab=button(titles[i],page==i?accent():MUTED,page==i?tint(space):WHITE,()->{page=which;render();});
+            TextView tab=button(titles[i],page==i?accent():MUTED,page==i?tint(space):WHITE,()->{if(page!=which){page=which;appLimit=30;vaultLimit=30;render();}});
             tab.setContentDescription(titles[i]+(page==i?"، انتخاب شده":""));
             weighted(tabs,tab);
         }
         full(root,tabs);gap(root,10);
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);currentScroll=scroll;
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout body=col();body.setPadding(dp(1),dp(2),dp(1),dp(15));
         scroll.addView(body,new ScrollView.LayoutParams(-1,-2));
         if(page==APPS) showApps(body,selected);
         else showVault(body,entries,page==GALLERY);
+    }
+
+    private void renderKeepScroll(){
+        int y=currentScroll==null?0:currentScroll.getScrollY();
+        render();
+        ScrollView updated=currentScroll;
+        if(updated!=null)updated.post(()->updated.scrollTo(0,y));
     }
 
     private void phoneHome() {
@@ -169,22 +212,66 @@ public class MainActivity extends Activity {
     }
     private void saveSelected(String id,Set<String> set) {prefs.edit().putStringSet("apps_"+id,new HashSet<>(set)).apply();}
 
-    private static final class Installed {
-        final String name,pkg,activity; final Drawable icon;
-        Installed(String name,String pkg,String activity,Drawable icon){this.name=name;this.pkg=pkg;this.activity=activity;this.icon=icon;}
+    private List<VaultStore.Entry> vaultEntries(String id){
+        return vaultCache.getOrDefault(id,Collections.emptyList());
     }
-    private List<Installed> installed() {
+    private Map<String,List<VaultStore.Entry>> readVaults(){
+        Map<String,List<VaultStore.Entry>> result=new HashMap<>();
+        for(String id:new String[]{"cafe","library"})result.put(id,vault.list(id));
+        return result;
+    }
+    private void refreshVaults(){
+        io.execute(()->{
+            Map<String,List<VaultStore.Entry>> entries=readVaults();
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                vaultCache.putAll(entries);render();
+            });
+        });
+    }
+    private static final class Installed {
+        final String name,pkg,activity;
+        Installed(String name,String pkg,String activity){this.name=name;this.pkg=pkg;this.activity=activity;}
+    }
+    private List<Installed> queryInstalled() {
         Intent launcher=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         PackageManager pm=getPackageManager(); Map<String,Installed> map=new LinkedHashMap<>();
         for(ResolveInfo info:pm.queryIntentActivities(launcher,0)) {
             String pkg=info.activityInfo.packageName;
             if(pkg.equals(getPackageName())||map.containsKey(pkg)) continue;
-            try { map.put(pkg,new Installed(info.loadLabel(pm).toString(),pkg,info.activityInfo.name,info.loadIcon(pm))); }
+            try { map.put(pkg,new Installed(info.loadLabel(pm).toString(),pkg,info.activityInfo.name)); }
             catch(Exception ignored) {}
         }
         List<Installed> result=new ArrayList<>(map.values());
         result.sort((a,b)->a.name.compareToIgnoreCase(b.name));
         return result;
+    }
+    private void reloadApps(){
+        if(catalogExecutor.isShutdown())return;
+        if(catalogLoading){catalogDirty=true;return;}
+        catalogLoading=true;
+        catalogExecutor.execute(()->{
+            List<Installed> found;
+            try{found=queryInstalled();}catch(Exception error){found=Collections.emptyList();}
+            final List<Installed> result=found;
+            runOnUiThread(()->{
+                catalogLoading=false;if(isDestroyed())return;
+                appCatalog=result;
+                if(page==APPS)render();
+                if(catalogDirty){catalogDirty=false;reloadApps();}
+            });
+        });
+    }
+    private Bitmap appIcon(Installed app) throws Exception {
+        Drawable drawable=getPackageManager().getActivityIcon(new ComponentName(app.pkg,app.activity));
+        int size=dp(64);
+        Bitmap result=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888);
+        drawable.setBounds(0,0,size,size);drawable.draw(new Canvas(result));
+        return result;
+    }
+    private void setAppIcon(Installed app,ImageView view){
+        view.setImageResource(android.R.drawable.sym_def_app_icon);
+        requestBitmap("app/"+app.pkg,view,appIcons,iconExecutor,()->appIcon(app));
     }
 
     private void showApps(LinearLayout body,Set<String> selected) {
@@ -193,22 +280,26 @@ public class MainActivity extends Activity {
         heading.addView(title,new LinearLayout.LayoutParams(0,-2,1));
         heading.addView(button("+ انتخاب برنامه",WHITE,accent(),this::chooseApps));
         full(body,heading);gap(body,12);
+        if(appCatalog==null){
+            full(body,text("در حال آماده‌سازی فهرست برنامه‌ها…",14,MUTED,false));return;
+        }
         List<Installed> visible=new ArrayList<>();
-        for(Installed app:installed()) if(selected.contains(app.pkg)) visible.add(app);
+        for(Installed app:appCatalog) if(selected.contains(app.pkg)) visible.add(app);
         if(visible.isEmpty()) {
             LinearLayout empty=surface(WHITE,0xffe1e7ef);
             full(empty,text("هنوز برنامه‌ای انتخاب نشده",18,INK,true));gap(empty,7);
             full(empty,text("برنامه‌های نصب‌شده روی گوشی را انتخاب کنید. همان حساب‌ها و اطلاعات فعلی باقی می‌مانند.",14,MUTED,false));
             gap(empty,16);full(empty,button("انتخاب برنامه‌ها",accent(),tint(space),this::chooseApps));full(body,empty);
         } else {
-            for(int i=0;i<visible.size();i+=3) {
-                LinearLayout line=row();
+            int count=Math.min(appLimit,visible.size());
+            for(int i=0;i<count;i+=3) {
+                LinearLayout line=row();line.setGravity(Gravity.TOP);
                 for(int j=0;j<3;j++) {
-                    if(i+j>=visible.size()) { weighted(line,new View(this));continue; }
+                    if(i+j>=count) { emptyGridCell(line);continue; }
                     Installed app=visible.get(i+j);
                     LinearLayout cell=surface(WHITE,0xffe1e7ef);cell.setGravity(Gravity.CENTER_HORIZONTAL);
                     cell.setMinimumHeight(dp(116));
-                    ImageView icon=new ImageView(this);icon.setImageDrawable(app.icon);icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    ImageView icon=new ImageView(this);icon.setScaleType(ImageView.ScaleType.FIT_CENTER);setAppIcon(app,icon);
                     cell.addView(icon,new LinearLayout.LayoutParams(dp(51),dp(51)));
                     gap(cell,9);
                     TextView titleApp=text(app.name,13,INK,true);titleApp.setGravity(Gravity.CENTER);
@@ -223,14 +314,14 @@ public class MainActivity extends Activity {
                 }
                 full(body,line);gap(body,8);
             }
+            if(count<visible.size())full(body,button("نمایش برنامه‌های بیشتر",accent(),tint(space),()->{appLimit+=30;renderKeepScroll();}));
         }
         gap(body,8);full(body,text("این میان‌برها برنامه‌ها را دوباره نصب نمی‌کنند.",12,MUTED,false));
     }
 
     private void launch(Installed app) {
         try {
-            Intent i=getPackageManager().getLaunchIntentForPackage(app.pkg);
-            if(i==null) i=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            Intent i=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                     .setComponent(new ComponentName(app.pkg,app.activity));
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             startActivity(i);
@@ -238,11 +329,12 @@ public class MainActivity extends Activity {
     }
 
     private void chooseApps() {
+        if(appCatalog==null){toast("فهرست برنامه‌ها در حال آماده‌سازی است.");return;}
         final String id=space;final Set<String> chosen=selected(id);
-        final List<Installed> all=installed();
+        final List<Installed> all=new ArrayList<>(appCatalog);
         LinearLayout content=col();content.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         content.setPadding(dp(12),0,dp(12),0);
-        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("جست‌وجوی برنامه");
+        EditText search=new EditText(this);search.setTypeface(regularFont);search.setSingleLine(true);search.setHint("جست‌وجوی برنامه");
         full(content,search);
         ListView list=new ListView(this);list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
         content.addView(list,new LinearLayout.LayoutParams(-1,Math.min(dp(460),(int)(getResources().getDisplayMetrics().heightPixels*.49))));
@@ -251,7 +343,13 @@ public class MainActivity extends Activity {
             String q=search.getText().toString().toLowerCase(Locale.ROOT).trim();
             filtered.clear();for(Installed a:all)if(a.name.toLowerCase(Locale.ROOT).contains(q)||a.pkg.contains(q))filtered.add(a);
             List<String> names=new ArrayList<>();for(Installed a:filtered)names.add(a.name);
-            list.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_multiple_choice,names));
+            list.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_list_item_multiple_choice,names){
+                @Override public View getView(int position,View convertView,android.view.ViewGroup parent){
+                    View view=super.getView(position,convertView,parent);
+                    if(view instanceof TextView)((TextView)view).setTypeface(regularFont);
+                    return view;
+                }
+            });
             list.clearChoices();for(int i=0;i<filtered.size();i++)list.setItemChecked(i,chosen.contains(filtered.get(i).pkg));
         };
         search.addTextChangedListener(new TextWatcher(){
@@ -274,9 +372,13 @@ public class MainActivity extends Activity {
         header.addView(text(media?"گالری اختصاصی":"فایل‌های اختصاصی",17,INK,true),new LinearLayout.LayoutParams(0,-2,1));
         header.addView(button(media?"+ عکس و ویدیو":"+ افزودن فایل",WHITE,accent(),()->pick(media)));
         full(body,header);gap(body,12);
-        boolean found=false;
+        if(!vaultCache.containsKey(space)){
+            full(body,text("در حال آماده‌سازی فایل‌ها…",14,MUTED,false));return;
+        }
+        boolean found=false;int shown=0,total=0;
         for(VaultStore.Entry entry:entries) {
-            if(entry.isMedia()!=media)continue;found=true;
+            if(entry.isMedia()!=media)continue;found=true;total++;
+            if(shown>=vaultLimit)continue;shown++;
             LinearLayout card=row();card.setPadding(dp(10),dp(10),dp(10),dp(10));card.setBackground(bordered(WHITE,0xffe1e7ef,16));
             ImageView image=new ImageView(this);image.setBackground(rounded(tint(space),12));image.setClipToOutline(true);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -288,13 +390,14 @@ public class MainActivity extends Activity {
             TextView name=text(entry.name,14,INK,true);name.setMaxLines(2);name.setEllipsize(TextUtils.TruncateAt.END);
             full(details,name);gap(details,3);
             String type=entry.isImage()?"عکس":entry.mime.startsWith("video/")?"ویدیو":"فایل";
-            full(details,text(type+"  •  "+android.text.format.Formatter.formatFileSize(this,entry.file.length()),12,MUTED,false));
+            full(details,text(type+"  •  "+android.text.format.Formatter.formatFileSize(this,entry.size),12,MUTED,false));
             card.addView(details,new LinearLayout.LayoutParams(0,-2,1));
             TextView more=button("⋮",accent(),tint(space),()->fileMenu(entry));
             more.setContentDescription("گزینه‌های "+entry.name);card.addView(more);
             card.setClickable(true);card.setFocusable(true);card.setOnClickListener(v->open(entry));
             full(body,card);gap(body,8);
         }
+        if(total>shown)full(body,button("نمایش موارد بیشتر",accent(),tint(space),()->{vaultLimit+=30;renderKeepScroll();}));
         if(!found) {
             LinearLayout empty=surface(WHITE,0xffe1e7ef);
             full(empty,text(media?"گالری خالی است":"فایلی اضافه نشده",18,INK,true));gap(empty,6);
@@ -305,15 +408,28 @@ public class MainActivity extends Activity {
     }
 
     private void thumbnail(VaultStore.Entry entry,ImageView image) {
-        String key=entry.space+"/"+entry.id;image.setTag(key);
-        Bitmap previous=cache.get(key);
-        if(previous!=null){image.setImageBitmap(previous);return;}
-        if(thumbnails.isShutdown())return;
-        thumbnails.execute(()->{
-            Bitmap bmp=decode(entry.file,260);
-            if(bmp!=null){cache.put(key,bmp);runOnUiThread(()->{
-                if(!isDestroyed()&&key.equals(image.getTag()))image.setImageBitmap(bmp);
-            });}
+        requestBitmap("media/"+entry.space+"/"+entry.id,image,cache,thumbnails,()->decode(entry.file,180));
+    }
+    private void requestBitmap(String key,ImageView view,android.util.LruCache<String,Bitmap> targetCache,
+                               ExecutorService executor,Callable<Bitmap> loader){
+        view.setTag(key);
+        Bitmap previous=targetCache.get(key);
+        if(previous!=null){view.setImageBitmap(previous);return;}
+        if(executor.isShutdown())return;
+        List<java.lang.ref.WeakReference<ImageView>> pending=pendingBitmaps.get(key);
+        if(pending!=null){pending.add(new java.lang.ref.WeakReference<>(view));return;}
+        pending=new ArrayList<>();pending.add(new java.lang.ref.WeakReference<>(view));pendingBitmaps.put(key,pending);
+        executor.execute(()->{
+            Bitmap loaded=null;try{loaded=loader.call();}catch(Exception|OutOfMemoryError ignored){}
+            if(loaded!=null)targetCache.put(key,loaded);
+            final Bitmap result=loaded;
+            runOnUiThread(()->{
+                List<java.lang.ref.WeakReference<ImageView>> waiting=pendingBitmaps.remove(key);
+                if(isDestroyed()||waiting==null||result==null)return;
+                for(java.lang.ref.WeakReference<ImageView> reference:waiting){
+                    ImageView v=reference.get();if(v!=null&&key.equals(v.getTag())&&v.isAttachedToWindow())v.setImageBitmap(result);
+                }
+            });
         });
     }
     private Bitmap decode(File file,int limit) {
@@ -365,7 +481,7 @@ public class MainActivity extends Activity {
         if(result!=RESULT_OK||data==null)return;
         if(code==PICK)importFiles(pickerSpace,uris(data));
         if(code==EXPORT&&data.getData()!=null&&exportSpace!=null&&exportId!=null) {
-            VaultStore.Entry e=vault.find(exportSpace,exportId);if(e!=null)exportTo(e,data.getData());
+            exportTo(exportSpace,exportId,data.getData());
         }
     }
 
@@ -379,8 +495,10 @@ public class MainActivity extends Activity {
             String result;boolean ok=true;
             try{result=work.run();}catch(Exception ex){result="عملیات کامل نشد؛ مجدداً تلاش کنید.";ok=false;}
             final String message=result;final boolean completed=ok;
+            Map<String,List<VaultStore.Entry>> fresh=readVaults();
             runOnUiThread(()->{
                 busy=false;if(isDestroyed())return;progress.dismiss();
+                vaultCache.putAll(fresh);
                 if(completed&&success!=null)success.run();
                 render();toast(message);
             });
@@ -393,7 +511,7 @@ public class MainActivity extends Activity {
             int good=0;for(Uri uri:values){try{vault.importUri(id,uri);good++;}catch(Exception ignored){}}
             return good+" فایل ذخیره شد"+(good<values.size()?"؛ "+(values.size()-good)+" فایل ناموفق":"");
         },()->{space=id;prefs.edit().putString("active",id).apply();
-            boolean anyMedia=false;for(VaultStore.Entry e:vault.list(id))if(e.isMedia())anyMedia=true;
+            boolean anyMedia=false;for(VaultStore.Entry e:vaultEntries(id))if(e.isMedia())anyMedia=true;
             if(page==APPS)page=anyMedia?GALLERY:FILES;
         });
     }
@@ -402,15 +520,22 @@ public class MainActivity extends Activity {
         return FileProvider.getUriForFile(this,getPackageName()+".files",e.file);
     }
     private void open(VaultStore.Entry e) {
-        if(e.isImage()) {
+        if(!e.isImage()){openExternal(e);return;}
+        ImageView photo=new ImageView(this);photo.setAdjustViewBounds(true);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        photo.setMaxHeight((int)(getResources().getDisplayMetrics().heightPixels*.64));
+        photo.setMinimumHeight(dp(160));photo.setImageResource(android.R.drawable.ic_menu_gallery);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(e.name).setView(photo).setPositiveButton("بستن",null)
+                .setNeutralButton("اشتراک‌گذاری",(d,w)->share(e)).show();
+        if(thumbnails.isShutdown())return;
+        thumbnails.execute(()->{
             Bitmap bitmap=decode(e.file,1300);
-            if(bitmap!=null){
-                ImageView photo=new ImageView(this);photo.setAdjustViewBounds(true);photo.setScaleType(ImageView.ScaleType.FIT_CENTER);photo.setImageBitmap(bitmap);
-                photo.setMaxHeight((int)(getResources().getDisplayMetrics().heightPixels*.64));
-                new AlertDialog.Builder(this).setTitle(e.name).setView(photo).setPositiveButton("بستن",null)
-                        .setNeutralButton("اشتراک‌گذاری",(d,w)->share(e)).show();return;
-            }
-        }
+            runOnUiThread(()->{
+                if(isDestroyed()||!dialog.isShowing())return;
+                if(bitmap!=null)photo.setImageBitmap(bitmap);else{dialog.dismiss();openExternal(e);}
+            });
+        });
+    }
+    private void openExternal(VaultStore.Entry e) {
         try{
             Uri uri=contentUri(e);Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,e.mime);
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -441,7 +566,7 @@ public class MainActivity extends Activity {
                     .setMessage("نسخه داخل این محیط حذف می‌شود. فایل اصلی گوشی دست‌نخورده می‌ماند.")
                     .setNegativeButton("انصراف",null).setPositiveButton("حذف",(dialog,w)->task("در حال حذف…",()->{
                         if(!vault.delete(e))throw new IOException("Delete failed");
-                        cache.remove(e.space+"/"+e.id);return "فایل حذف شد.";
+                        cache.remove("media/"+e.space+"/"+e.id);return "فایل حذف شد.";
                     },null)).show();
         }).show();
     }
@@ -452,8 +577,10 @@ public class MainActivity extends Activity {
                 .setType(e.mime).putExtra(Intent.EXTRA_TITLE,e.name);
         try{startActivityForResult(i,EXPORT);}catch(Exception ex){toast("ذخیره فایل در دسترس نیست.");}
     }
-    private void exportTo(VaultStore.Entry e,Uri uri) {
+    private void exportTo(String id,String entryId,Uri uri) {
         task("در حال ذخیره خروجی…",()->{
+            VaultStore.Entry e=vault.find(id,entryId);
+            if(e==null)throw new IOException("File unavailable");
             try(InputStream in=new FileInputStream(e.file);OutputStream out=getContentResolver().openOutputStream(uri,"w")){
                 if(out==null)throw new IOException("No destination");VaultStore.copy(in,out);
             }return "فایل خروجی ذخیره شد.";

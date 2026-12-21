@@ -21,9 +21,9 @@ final class VaultStore {
     static final class Entry {
         final String space, id, name, mime;
         final File file;
-        final long added;
+        final long added, size;
         Entry(String space, String id, String name, String mime, File file, long added) {
-            this.space=space; this.id=id; this.name=name; this.mime=mime; this.file=file; this.added=added;
+            this.space=space; this.id=id; this.name=name; this.mime=mime; this.file=file; this.added=added; this.size=file.length();
         }
         boolean isMedia() { return mime.startsWith("image/") || mime.startsWith("video/"); }
         boolean isImage() { return mime.startsWith("image/"); }
