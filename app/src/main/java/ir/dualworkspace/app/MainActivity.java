@@ -65,6 +65,7 @@ public class MainActivity extends Activity {
             exportSpace=state.getString("exportSpace");
             exportId=state.getString("exportId");
         }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
@@ -151,8 +152,54 @@ public class MainActivity extends Activity {
         LinearLayout v=col();v.setPadding(dp(15),dp(15),dp(15),dp(15));v.setBackground(bordered(color,border,18));return v;
     }
 
+    private boolean unlocked=false, authenticating=false;
+    private Intent pendingShare;
+    private static final int UNLOCK=41, ENABLE_LOCK=42;
+    private boolean locked(){return prefs.getBoolean("app_lock",false)&&!unlocked;}
+    private void authenticate(boolean enable){
+        if(authenticating)return;
+        android.app.KeyguardManager km=getSystemService(android.app.KeyguardManager.class);
+        if(km==null||!km.isDeviceSecure()){toast("ابتدا قفل امن گوشی را در تنظیمات اندروید فعال کنید.");return;}
+        authenticating=true;
+        if(Build.VERSION.SDK_INT>=30){
+            android.hardware.biometrics.BiometricPrompt prompt=new android.hardware.biometrics.BiometricPrompt.Builder(this)
+                .setTitle("تأیید هویت").setSubtitle("دو محیط کاری")
+                .setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG|android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL).build();
+            prompt.authenticate(new CancellationSignal(),getMainExecutor(),new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback(){
+                @Override public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult result){authResult(enable,true);}
+                @Override public void onAuthenticationError(int code,CharSequence message){authResult(enable,false);}
+            });
+        }else{
+            Intent intent=km.createConfirmDeviceCredentialIntent("تأیید هویت","دو محیط کاری");
+            if(intent==null){authenticating=false;return;}
+            try{startActivityForResult(intent,enable?ENABLE_LOCK:UNLOCK);}catch(Exception ex){authenticating=false;toast("تأیید هویت در دسترس نیست.");}
+        }
+    }
+    private void authResult(boolean enable,boolean ok){
+        authenticating=false;if(isDestroyed()||!ok)return;
+        if(enable)prefs.edit().putBoolean("app_lock",true).apply();
+        unlocked=true;render();
+        Intent share=pendingShare;pendingShare=null;if(share!=null)handleShared(share);
+    }
+    @Override protected void onStop(){
+        super.onStop();
+        if(prefs!=null&&prefs.getBoolean("app_lock",false)&&!authenticating){
+            unlocked=false;clearSelection();render();
+        }
+    }
+    private void securityMenu(){
+        if(!prefs.getBoolean("app_lock",false)){authenticate(true);return;}
+        new AlertDialog.Builder(this).setTitle("قفل برنامه").setItems(new String[]{"قفل اکنون","غیرفعال کردن قفل"},(d,w)->{
+            if(w==0){unlocked=false;clearSelection();render();}
+            else if(unlocked){prefs.edit().putBoolean("app_lock",false).apply();render();}
+        }).show();
+    }
     private void render() {
         if (isDestroyed()) return;
+        if(locked()){
+            root=col();root.setGravity(Gravity.CENTER);root.setPadding(dp(24),dp(24),dp(24),dp(24));root.setBackgroundColor(BG);root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);setContentView(root);
+            full(root,text("دو محیط کاری — قفل شده",22,INK,true));gap(root,16);full(root,button("باز کردن با تأیید هویت",WHITE,accent(),()->authenticate(false)));return;
+        }
         root=col();root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);root.setBackgroundColor(BG);
         root.setPadding(dp(16),dp(15),dp(16),dp(10));
         setContentView(root);
@@ -163,6 +210,7 @@ public class MainActivity extends Activity {
         top.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
         top.addView(button("خانه گوشی",INK,WHITE,this::phoneHome));
         full(root,top);gap(root,8);
+        full(root,button("امنیت و قفل برنامه",accent(),WHITE,this::securityMenu));gap(root,6);
         android.os.UserManager users=getSystemService(android.os.UserManager.class);
         if(users!=null&&users.isManagedProfile()){
             full(root,text("پروفایل کاری اندروید — کتابخانه",13,accent(),true));
@@ -698,6 +746,7 @@ public class MainActivity extends Activity {
 
     private void handleShared(Intent intent) {
         if(intent==null)return;
+        if(locked()){pendingShare=intent;return;}
         String action=intent.getAction();
         if(!Intent.ACTION_SEND.equals(action)&&!Intent.ACTION_SEND_MULTIPLE.equals(action))return;
         List<Uri> list=uris(intent);
@@ -712,6 +761,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int code,int result,Intent data) {
         super.onActivityResult(code,result,data);
+        if(code==UNLOCK||code==ENABLE_LOCK){authResult(code==ENABLE_LOCK,result==RESULT_OK);return;}
         if(result!=RESULT_OK||data==null)return;
         if(code==PICK)importFiles(pickerSpace,uris(data));
         if(code==EXPORT&&data.getData()!=null&&exportSpace!=null&&exportId!=null) {
