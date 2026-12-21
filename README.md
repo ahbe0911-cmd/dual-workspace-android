@@ -40,3 +40,12 @@ gradle :app:assembleDebug
 - از منوی ⋮ یک فایل را به محیط دیگر کپی یا خروجی بگیرید.
 - حذف برنامه‌های انتخابی فقط میان‌بر را حذف کند، نه برنامه نصب‌شده را.
 - خروج و ورود مجدد: انتخاب برنامه‌ها و فایل‌ها باقی بمانند.
+
+
+## Version 0.4
+- Direct share targets for Cafe and Library.
+- Multi-select gallery and files: share, copy, move and delete.
+- Installed messenger shortcuts: Eitaa, Bale, Telegram and Instagram.
+- Scaled video thumbnails, cache eviction and restored gallery filter.
+- Existing private vault format retained; no new permissions or dependencies.
+- Workspaces remain app-local, not Android managed profiles.
