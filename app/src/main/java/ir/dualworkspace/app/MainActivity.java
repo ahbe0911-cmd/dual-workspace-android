@@ -375,6 +375,10 @@ public class MainActivity extends Activity {
         if(!vaultCache.containsKey(space)){
             full(body,text("در حال آماده‌سازی فایل‌ها…",14,MUTED,false));return;
         }
+        if(media){
+            full(body,button("انتخاب عکس یا فیلم برای ارسال",accent(),tint(space),()->chooseMediaToShare()));
+            gap(body,10);
+        }
         boolean found=false;int shown=0,total=0;
         for(VaultStore.Entry entry:entries) {
             if(entry.isMedia()!=media)continue;found=true;total++;
@@ -405,6 +409,17 @@ public class MainActivity extends Activity {
             gap(empty,15);full(empty,button("افزودن "+(media?"عکس یا ویدیو":"فایل"),accent(),tint(space),()->pick(media)));full(body,empty);
         }
         gap(body,8);full(body,text("پیش از حذف برنامه، فایل‌های مهم را با گزینه «خروجی» ذخیره کنید.",12,MUTED,false));
+    }
+
+    private void chooseMediaToShare() {
+        List<VaultStore.Entry> media=new ArrayList<>();
+        for(VaultStore.Entry entry:vaultEntries(space))if(entry.isMedia())media.add(entry);
+        if(media.isEmpty()){toast("گالری این محیط خالی است.");return;}
+        String[] names=new String[media.size()];
+        for(int i=0;i<media.size();i++)names[i]=media.get(i).name;
+        new AlertDialog.Builder(this).setTitle("انتخاب از گالری "+label(space))
+                .setItems(names,(d,w)->share(media.get(w)))
+                .setNegativeButton("انصراف",null).show();
     }
 
     private void thumbnail(VaultStore.Entry entry,ImageView image) {
@@ -545,11 +560,29 @@ public class MainActivity extends Activity {
     }
 
     private void share(VaultStore.Entry e) {
+        if(!e.space.equals(space)){toast("فایل متعلق به محیط دیگری است.");return;}
+        new AlertDialog.Builder(this).setTitle("ارسال از "+label(e.space))
+                .setItems(new String[]{"ارسال به اینستاگرام","ارسال به تلگرام","ارسال به سایر برنامه‌ها"},(d,w)->{
+                    sendFile(e,w==0?"com.instagram.android":w==1?"org.telegram.messenger":null);
+                }).setNegativeButton("انصراف",null).show();
+    }
+
+    private void sendFile(VaultStore.Entry e,String destination) {
+        if(!e.space.equals(space)){toast("فایل متعلق به محیط دیگری است.");return;}
         try{
             Uri uri=contentUri(e);Intent i=new Intent(Intent.ACTION_SEND).setType(e.mime);
             i.putExtra(Intent.EXTRA_STREAM,uri);i.setClipData(ClipData.newRawUri(e.name,uri));
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(Intent.createChooser(i,"اشتراک‌گذاری"));
+            if(destination==null)startActivity(Intent.createChooser(i,"اشتراک‌گذاری"));
+            else {
+                i.setPackage(destination);
+                try{startActivity(i);}
+                catch(android.content.ActivityNotFoundException ex){
+                    toast("برنامه مقصد در دسترس نیست؛ برنامه دیگری انتخاب کنید.");
+                    i.setPackage(null);
+                    startActivity(Intent.createChooser(i,"اشتراک‌گذاری"));
+                }
+            }
         }catch(Exception ex){toast("اشتراک‌گذاری فایل ممکن نبود.");}
     }
 
