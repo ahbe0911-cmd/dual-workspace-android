@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
         boldFont=getResources().getFont(R.font.vazirmatn_bold);
         space=prefs.getString("active","cafe");
         if (!"library".equals(space)) space="cafe";
+        if(managedProfile())space="library";
         if (state!=null) {
             page=state.getInt("page",APPS); mediaFilter=state.getString("mediaFilter","همه");
             pickerSpace=state.getString("pickerSpace",space);
@@ -164,8 +165,9 @@ public class MainActivity extends Activity {
         full(root,top);gap(root,8);
         android.os.UserManager users=getSystemService(android.os.UserManager.class);
         if(users!=null&&users.isManagedProfile()){
-            full(root,text("پروفایل کاری اندروید",13,accent(),true));
+            full(root,text("پروفایل کاری اندروید — کتابخانه",13,accent(),true));
         }else{
+            full(root,text("پروفایل اصلی اندروید — کافی‌نت",13,accent(),true));
             full(root,button("راه‌اندازی پروفایل کاری آزمایشی",accent(),WHITE,this::setupWorkProfile));
         }
         gap(root,7);
@@ -176,7 +178,9 @@ public class MainActivity extends Activity {
             pill.setContentDescription(label(id)+(active?"، انتخاب شده":""));
             weighted(spaces,pill);
         }
-        full(root,spaces);gap(root,12);
+        full(root,spaces);gap(root,6);
+        if(!profileMatchesWorkspace())full(root,text("دسترسی به فایل‌های قدیمی؛ اجرای برنامه و انتشار رسانه در این محیط محدود است.",12,MUTED,false));
+        gap(root,6);
         List<VaultStore.Entry> entries=vaultEntries(space);
         Set<String> selected=selected(space);
         LinearLayout hero=surface(tint(space),tint(space));
@@ -210,6 +214,35 @@ public class MainActivity extends Activity {
         if(updated!=null)updated.post(()->updated.scrollTo(0,y));
     }
 
+    private boolean managedProfile(){
+        android.os.UserManager users=getSystemService(android.os.UserManager.class);
+        return users!=null&&users.isManagedProfile();
+    }
+    private boolean profileMatchesWorkspace(){
+        return managedProfile()?"library".equals(space):"cafe".equals(space);
+    }
+    private boolean confirmProfileMatch(){
+        if(profileMatchesWorkspace())return true;
+        toast("برای اجرای برنامه یا انتشار رسانه، محیط متناظر با پروفایل اندروید را انتخاب کنید.");
+        return false;
+    }
+    private void messengerPanel(){
+        String[] packages={"ir.eitaa.messenger","ir.nasim","org.telegram.messenger","com.instagram.android"};
+        String[] names={"ایتا","بله","تلگرام","اینستاگرام"};
+        LinearLayout content=col();content.setPadding(dp(16),dp(8),dp(16),dp(8));
+        full(content,text(managedProfile()?"پیام‌رسان‌های پروفایل کاری":"پیام‌رسان‌های پروفایل اصلی",16,INK,true));
+        for(int n=0;n<packages.length;n++){
+            final String pkg=packages[n];
+            Intent launch=getPackageManager().getLaunchIntentForPackage(pkg);
+            boolean available=launch!=null;
+            full(content,button(names[n]+(available?" — باز کردن":" — در دسترس نیست"),available?accent():MUTED,WHITE,()->{
+                if(!confirmProfileMatch())return;
+                if(!available){toast("این برنامه باید در همین پروفایل نصب یا فعال شود.");return;}
+                try{startActivity(launch);}catch(Exception ex){toast("اجرای برنامه ممکن نبود.");}
+            }));
+        }
+        new AlertDialog.Builder(this).setView(content).setPositiveButton("بستن",null).show();
+    }
     private void setupWorkProfile(){
         android.app.admin.DevicePolicyManager manager=getSystemService(android.app.admin.DevicePolicyManager.class);
         String action=android.app.admin.DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE;
@@ -298,6 +331,7 @@ public class MainActivity extends Activity {
     }
 
     private void showApps(LinearLayout body,Set<String> selected) {
+        full(body,button("پیام‌رسان‌های این پروفایل",accent(),tint(space),this::messengerPanel));gap(body,8);
         LinearLayout heading=row();
         TextView title=text("برنامه‌های این محیط",17,INK,true);
         heading.addView(title,new LinearLayout.LayoutParams(0,-2,1));
@@ -343,6 +377,7 @@ public class MainActivity extends Activity {
     }
 
     private void launch(Installed app) {
+        if(!confirmProfileMatch())return;
         try {
             Intent i=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                     .setComponent(new ComponentName(app.pkg,app.activity));
@@ -352,6 +387,7 @@ public class MainActivity extends Activity {
     }
 
     private void chooseApps() {
+        if(!confirmProfileMatch())return;
         if(appCatalog==null){toast("فهرست برنامه‌ها در حال آماده‌سازی است.");return;}
         final String id=space;final Set<String> chosen=selected(id);
         final List<Installed> all=new ArrayList<>(appCatalog);
@@ -700,6 +736,7 @@ public class MainActivity extends Activity {
             .setNegativeButton("انصراف",null).show();
     }
     private void sendFiles(List<VaultStore.Entry> entries,String destination){
+        if(!confirmProfileMatch())return;
         try{
             ArrayList<Uri> uris=new ArrayList<>();
             boolean images=true,videos=true;
@@ -740,6 +777,7 @@ public class MainActivity extends Activity {
     }
 
     private void publishMedia(List<VaultStore.Entry> entries){
+        if(!confirmProfileMatch())return;
         if(Build.VERSION.SDK_INT<29){toast("در این نسخه اندروید از گزینه خروجی استفاده کنید.");return;}
         if(entries.isEmpty()){toast("ابتدا رسانه انتخاب کنید.");return;}
         String source=space;
