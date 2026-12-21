@@ -56,3 +56,6 @@ Experimental Android managed-profile provisioning with explicit user consent. Ex
 
 ## 0.5-alpha2
 Explicit publication of selected private images/videos to current-profile MediaStore on API 29+. Private originals are retained. Published copies are visible to authorized apps in that profile and are not automatically removed with vault entries. API 26–28 use SAF export. No new storage permissions.
+
+## 0.5-alpha3
+Current-profile messenger panel and profile/workspace matching guards for app launch, app selection, outgoing sharing and MediaStore publication. Cafe maps to personal profile; Library maps to managed profile. Legacy vault browsing remains available in both logical workspaces. No automatic app installation, migration or OS-wide cross-profile restrictions are implemented.
