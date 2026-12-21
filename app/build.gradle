@@ -9,8 +9,8 @@ android {
         applicationId 'ir.dualworkspace.app'
         minSdk 26
         targetSdk 34
-        versionCode 8
-        versionName '0.6'
+        versionCode 9
+        versionName '0.7-alpha1'
     }
 
     compileOptions {
