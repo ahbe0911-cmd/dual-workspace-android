@@ -49,3 +49,7 @@ gradle :app:assembleDebug
 - Scaled video thumbnails, cache eviction and restored gallery filter.
 - Existing private vault format retained; no new permissions or dependencies.
 - Workspaces remain app-local, not Android managed profiles.
+
+
+## 0.5-alpha1
+Experimental Android managed-profile provisioning with explicit user consent. Existing vaults remain unchanged. Profile setup and media isolation require device testing; no automatic migration or cross-profile access is implemented.
