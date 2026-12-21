@@ -62,3 +62,6 @@ Current-profile messenger panel and profile/workspace matching guards for app la
 
 ## 0.6
 Logical albums and folders per workspace and media/file tab. Create, rename, remove without deleting payloads, filter and assign selected items. Folder metadata is stored in private preferences; existing vault format is unchanged. Copies and cross-workspace moves start unfiled.
+
+## 0.7-alpha1
+Optional application UI lock using Android strong biometrics or device credentials (API 30+), device credential fallback on API 26–29, and FLAG_SECURE. This is not vault encryption. Existing files remain unchanged. External published copies and previously granted URI access are not protected by this UI lock.
